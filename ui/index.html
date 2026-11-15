@@ -1,0 +1,583 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Mech-Manager // Fleet Orchestrator, WireGuard (mech0) Broker &amp; Snapshot Vault (:12010)</title>
+    <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+    <!-- Top Industrial Header -->
+    <header class="top-header">
+        <div class="brand-cluster">
+            <div class="brand-mark">MM</div>
+            <div>
+                <div class="brand-title">MECH-MANAGER // FLEET ORCHESTRATOR</div>
+                <div class="brand-sub" id="hdr-manager-meta">FLEET CONTROL PLANE (:12010) &bull; ZERO LIVE-LOOP DEPENDENCY &bull; WIREGUARD (mech0) TRUST BROKER</div>
+            </div>
+        </div>
+
+        <div class="kpi-strip">
+            <div class="kpi-pill">
+                <span class="kpi-label">Fleet Watchdog</span>
+                <span class="kpi-val" id="kpi-online" style="color: var(--emerald);">-- / -- ONLINE</span>
+            </div>
+            <div class="kpi-pill">
+                <span class="kpi-label">WireGuard (mech0)</span>
+                <span class="kpi-val" id="kpi-enrolled" style="color: var(--cyan);">-- APPROVED</span>
+            </div>
+            <div class="kpi-pill">
+                <span class="kpi-label">Published GVL / RPC</span>
+                <span class="kpi-val" id="kpi-pub">-- TAGS / -- RPC</span>
+            </div>
+            <div class="kpi-pill">
+                <span class="kpi-label">Snapshot Vault</span>
+                <span class="kpi-val" id="kpi-snaps">-- SAVED</span>
+            </div>
+            <div class="kpi-pill">
+                <span class="kpi-label">Fleet Git Head</span>
+                <span class="kpi-val" id="kpi-git">--</span>
+            </div>
+        </div>
+
+        <div class="header-actions">
+            <button class="btn btn-cyan" onclick="openScanModal()">+ Scan / Enroll Nodes</button>
+            <button class="btn btn-emerald" onclick="triggerSyncPeers()">&#x1F510; Broadcast mech0 Mesh</button>
+            <button class="btn" onclick="refreshNow()">&#x21BB; Poll Fleet</button>
+            <button class="btn" onclick="openSettingsModal()" title="Control Plane Security &amp; Settings">&#x2699; Security</button>
+            <button class="btn btn-red" id="btn-mgr-logout" style="display: none;" onclick="logoutManager()" title="Sign out of Mech-Manager">Logout</button>
+        </div>
+    </header>
+
+    <!-- 4-Tab Navigation -->
+    <nav class="nav-tabs">
+        <button class="nav-tab active" data-tab="tab-fleet" onclick="switchTab('tab-fleet')">
+            [01] FLEET COMMAND MATRIX
+        </button>
+        <button class="nav-tab" data-tab="tab-trust" onclick="switchTab('tab-trust')">
+            [02] WIREGUARD (mech0) TRUST BROKER &amp; TOPOLOGY MAP
+        </button>
+        <button class="nav-tab" data-tab="tab-vault" onclick="switchTab('tab-vault')">
+            [03] CARTRIDGE SNAPSHOT VAULT
+        </button>
+        <button class="nav-tab" data-tab="tab-ota" onclick="switchTab('tab-ota')">
+            [04] FLEET OTA PIPELINE
+        </button>
+    </nav>
+
+    <!-- Main Content -->
+    <main class="main-container">
+        <!-- TAB 1: FLEET COMMAND MATRIX -->
+        <section id="tab-fleet" class="tab-pane active">
+            <!-- Role Filter Bar -->
+            <div class="role-filter-bar">
+                <div class="role-filter-group">
+                    <span style="font-family: var(--font-mono); font-size: 11px; color: var(--text-dim); margin-right: 4px;">ROLE FILTER:</span>
+                    <button class="role-pill active" data-role="ALL" onclick="setRoleFilter('ALL')">All Nodes</button>
+                    <button class="role-pill" data-role="plc_controller" onclick="setRoleFilter('plc_controller')">PLC Controllers</button>
+                    <button class="role-pill" data-role="hmi_deck" onclick="setRoleFilter('hmi_deck')">HMI Decks</button>
+                    <button class="role-pill" data-role="server_node" onclick="setRoleFilter('server_node')">Server / Dev</button>
+                    <button class="role-pill" data-role="edge_node" onclick="setRoleFilter('edge_node')">Edge Gateways</button>
+                </div>
+                <div class="toolbar-row">
+                    <span style="font-family: var(--font-mono); font-size: 11px; color: var(--text-muted);" id="fleet-count-summary">Showing all fleet nodes</span>
+                    <button class="btn btn-cyan btn-sm" onclick="openScanModal()">+ Scan / Enroll Nodes</button>
+                </div>
+            </div>
+
+            <!-- Compact Mech Studio-Style Node Cards Grid -->
+            <div id="fleet-cards-grid" class="fleet-grid"></div>
+
+            <!-- Active Fleet Telemetry Matrix Table -->
+            <div class="panel">
+                <div class="panel-header">
+                    <div class="panel-title">&#x1F5A5; ACTIVE FLEET TELEMETRY MATRIX</div>
+                    <span style="font-family: var(--font-mono); font-size: 11px; color: var(--text-muted);">Peer-to-Peer Autonomous Runtime &bull; Polled every 4s over :12000</span>
+                </div>
+                <div class="table-wrap">
+                    <table class="ind-table">
+                        <thead>
+                            <tr>
+                                <th>Status</th>
+                                <th>Hostname</th>
+                                <th>Physical IP / WireGuard (mech0)</th>
+                                <th>Role</th>
+                                <th>HAL Profile</th>
+                                <th>PLC / Scan (&micro;s)</th>
+                                <th>Ticks / Uptime</th>
+                                <th>FB / GVL / DEV</th>
+                                <th>Git Commit</th>
+                                <th>Cartridge SHA</th>
+                                <th>Controls &amp; Inspector</th>
+                            </tr>
+                        </thead>
+                        <tbody id="fleet-matrix-tbody"></tbody>
+                    </table>
+                </div>
+            </div>
+        </section>
+
+        <!-- TAB 2: WIREGUARD (mech0) TRUST BROKER & TOPOLOGY MAP -->
+        <section id="tab-trust" class="tab-pane">
+            <!-- WireGuard (mech0) Trust Broker -->
+            <div class="panel">
+                <div class="panel-header">
+                    <div class="panel-title">&#x1F6E1; NATIVE KERNEL WIREGUARD (mech0 10.77.0.0/24) TRUST BROKER</div>
+                    <div class="toolbar-row">
+                        <span class="badge badge-cyan" id="trust-token-badge">MASTER TOKEN: ••••••••</span>
+                        <button class="btn btn-emerald" onclick="triggerSyncPeers()">
+                            &#x1F504; Broadcast Approved WireGuard &amp; Peer Mesh (POST /api/fleet/sync_peers)
+                        </button>
+                        <button class="btn btn-amber" onclick="rotateMasterToken()">
+                            &#x1F511; Rotate Master Token
+                        </button>
+                    </div>
+                </div>
+                <div class="panel-body">
+                    <div class="table-wrap">
+                        <table class="ind-table">
+                            <thead>
+                                <tr>
+                                    <th>Node</th>
+                                    <th>WireGuard (mech0) IP</th>
+                                    <th>MESH_CARRIER Endpoint</th>
+                                    <th>Public Key (wg_public_key)</th>
+                                    <th>Encryption Mode</th>
+                                    <th>Approval Status</th>
+                                    <th>Paired Peers in Local g_devices</th>
+                                    <th>Actions</th>
+                                </tr>
+                            </thead>
+                            <tbody id="trust-mesh-tbody"></tbody>
+                        </table>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Cross-Node Process Mapper & RPC Topology Map -->
+            <div class="panel">
+                <div class="panel-header">
+                    <div class="panel-title">&#x1F5FA; TOPOGRAPHICAL GLOBAL VARIABLE &amp; RPC PRODUCER-TO-CONSUMER MAP</div>
+                    <span style="font-family: var(--font-mono); font-size: 11px; color: var(--text-muted);">Direct Peer-to-Peer over mech0 (Zero Manager Runtime Dependency)</span>
+                </div>
+                <div class="panel-body">
+                    <div id="topology-chains-container" class="topo-chain-list"></div>
+                </div>
+            </div>
+
+            <!-- Master Shared Directory (RO / RW Globals + RPC Blocks) -->
+            <div class="panel">
+                <div class="panel-header">
+                    <div class="panel-title">&#x1F4D6; MASTER SHARED DIRECTORY (EXTERNAL RO/RW GLOBALS &amp; REMOTE RPC BLOCKS)</div>
+                    <div class="toolbar-row">
+                        <select id="gvl-filter-node" class="select" onchange="renderTrustTab(true)">
+                            <option value="ALL">All Fleet Nodes</option>
+                        </select>
+                        <select id="gvl-filter-scope" class="select" onchange="renderTrustTab(true)">
+                            <option value="ALL">All Types (RO + RW + RPC)</option>
+                            <option value="read_only">EXTERNAL READ-ONLY (RO)</option>
+                            <option value="read_write">EXTERNAL READ/WRITE (RW)</option>
+                            <option value="rpc_block">REMOTE RPC FUNCTION BLOCKS</option>
+                        </select>
+                        <input id="gvl-filter-search" class="input" placeholder="Search tag or block..." oninput="renderTrustTab(true)">
+                    </div>
+                </div>
+                <div class="table-wrap">
+                    <table class="ind-table">
+                        <thead>
+                            <tr>
+                                <th>Owner Node (mech0 IP)</th>
+                                <th>Symbol / Key</th>
+                                <th>Kind / Type</th>
+                                <th>Access Scope</th>
+                                <th>Live Value / Status</th>
+                                <th>Description / Metrics</th>
+                                <th>Commissioning Test / Inspector</th>
+                            </tr>
+                        </thead>
+                        <tbody id="master-directory-tbody"></tbody>
+                    </table>
+                </div>
+            </div>
+        </section>
+
+        <!-- TAB 3: CARTRIDGE SNAPSHOT VAULT -->
+        <section id="tab-vault" class="tab-pane">
+            <!-- Pull Snapshot Toolbar -->
+            <div class="panel">
+                <div class="panel-header">
+                    <div class="panel-title">&#x1F4BE; PULL &amp; VERSION CARTRIDGE SNAPSHOT (/api/fleet/snapshot/export)</div>
+                </div>
+                <div class="panel-body">
+                    <div class="toolbar-row">
+                        <label style="font-family: var(--font-mono); font-size: 11.5px; color: var(--text-muted);">Source Node:</label>
+                        <select id="snap-pull-target" class="select">
+                            <option value="ALL">ALL Online Fleet Nodes</option>
+                        </select>
+                        <label style="font-family: var(--font-mono); font-size: 11.5px; color: var(--text-muted);">Version Tag:</label>
+                        <input id="snap-pull-tag" class="input" style="width: 200px;" placeholder="e.g. v1.2-prod-release">
+                        <input id="snap-pull-notes" class="input" style="width: 320px;" placeholder="Release notes / change description...">
+                        <button class="btn btn-emerald" onclick="pullSnapshotNow()">
+                            &#x1F4E5; Pull Snapshot into Vault
+                        </button>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Stored Snapshots Vault Table -->
+            <div class="panel">
+                <div class="panel-header">
+                    <div class="panel-title">&#x1F5C4; CARTRIDGE SNAPSHOT VAULT (mech_manager.db)</div>
+                    <span style="font-family: var(--font-mono); font-size: 11px; color: var(--text-muted);">Atomic Rollback &amp; Fleet Cloning Vault</span>
+                </div>
+                <div class="table-wrap">
+                    <table class="ind-table">
+                        <thead>
+                            <tr>
+                                <th>ID</th>
+                                <th>Version Tag</th>
+                                <th>Source Node</th>
+                                <th>Cartridge SHA256</th>
+                                <th>Git Commit</th>
+                                <th>Blocks / Globals / Tasks / HMI / Map</th>
+                                <th>Created At</th>
+                                <th>Notes</th>
+                                <th>Compare / Deploy / Rollback</th>
+                            </tr>
+                        </thead>
+                        <tbody id="vault-snapshots-tbody"></tbody>
+                    </table>
+                </div>
+            </div>
+
+            <!-- Two-Column: Atomic Deploy Panel + Visual Diff Selector -->
+            <div class="two-col-grid">
+                <div class="panel">
+                    <div class="panel-header">
+                        <div class="panel-title">&#x1F680; 1-CLICK ROLLBACK &amp; FLEET CLONING</div>
+                    </div>
+                    <div class="panel-body">
+                        <div class="toolbar-row" style="margin-bottom: 10px;">
+                            <label style="font-family: var(--font-mono); font-size: 11.5px; color: var(--text-muted);">Snapshot to Deploy:</label>
+                            <select id="deploy-snap-id" class="select" style="flex: 1;"></select>
+                        </div>
+                        <div style="margin-bottom: 10px;">
+                            <div class="section-mini-title">Select Target Node(s) (POST /api/fleet/snapshot/deploy):</div>
+                            <div id="deploy-targets-checklist" class="toolbar-row" style="gap: 14px; padding: 6px 0;"></div>
+                        </div>
+                        <div class="toolbar-row" style="justify-content: space-between;">
+                            <label style="font-family: var(--font-mono); font-size: 11.5px; color: var(--text-muted); display: flex; align-items: center; gap: 6px;">
+                                <input type="checkbox" id="deploy-auto-backup" checked>
+                                Automatic .bak backup &amp; pre-deploy snapshot
+                            </label>
+                            <button class="btn btn-amber" onclick="deploySelectedSnapshot()">
+                                &#x1F680; Push / Rollback Snapshot Atomically
+                            </button>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="panel">
+                    <div class="panel-header">
+                        <div class="panel-title">&#x1F50D; VISUAL CARTRIDGE DIFF VIEWER</div>
+                    </div>
+                    <div class="panel-body">
+                        <div class="toolbar-row" style="margin-bottom: 10px;">
+                            <label style="font-family: var(--font-mono); font-size: 11.5px; color: var(--text-muted); width: 70px;">Left (A):</label>
+                            <select id="diff-left-select" class="select" style="flex: 1;"></select>
+                        </div>
+                        <div class="toolbar-row" style="margin-bottom: 10px;">
+                            <label style="font-family: var(--font-mono); font-size: 11.5px; color: var(--text-muted); width: 70px;">Right (B):</label>
+                            <select id="diff-right-select" class="select" style="flex: 1;"></select>
+                        </div>
+                        <div class="toolbar-row" style="justify-content: flex-end;">
+                            <button class="btn btn-cyan" onclick="runCartridgeDiff()">
+                                &#x2696; Compare Cartridges (Blocks, Globals, Tasks, HMI, Mapper)
+                            </button>
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Visual Diff Results Output -->
+            <div class="panel" id="diff-results-panel" style="display: none;">
+                <div class="panel-header">
+                    <div class="panel-title" id="diff-results-title">&#x2696; CARTRIDGE STRUCTURAL DIFF REPORT</div>
+                    <div class="toolbar-row" id="diff-summary-badges"></div>
+                </div>
+                <div class="panel-body" id="diff-results-body"></div>
+            </div>
+        </section>
+
+        <!-- TAB 4: FLEET OTA PIPELINE -->
+        <section id="tab-ota" class="tab-pane">
+            <div class="panel">
+                <div class="panel-header">
+                    <div class="panel-title">&#x2699; FLEET GIT ALIGNMENT &amp; ROLLING OTA BUILD PIPELINE (ldc2)</div>
+                    <div class="toolbar-row">
+                        <span class="badge badge-cyan" id="ota-origin-badge">FORGEJO: origin/main</span>
+                        <button class="btn btn-cyan" onclick="checkOtaAlignment()">
+                            &#x1F50D; Check Fleet Git Alignment (origin/main)
+                        </button>
+                        <button class="btn btn-emerald" onclick="triggerOta('ALL')">
+                            &#x1F680; Rolling Fleet-Wide OTA Rebuild (All Online Nodes)
+                        </button>
+                    </div>
+                </div>
+                <div class="table-wrap">
+                    <table class="ind-table">
+                        <thead>
+                            <tr>
+                                <th>Node</th>
+                                <th>Physical IP / mech0 IP</th>
+                                <th>Role / HAL Profile</th>
+                                <th>Running Commit</th>
+                                <th>Forgejo origin/main</th>
+                                <th>Alignment Status</th>
+                                <th>Single-Node OTA Action</th>
+                            </tr>
+                        </thead>
+                        <tbody id="ota-alignment-tbody"></tbody>
+                    </table>
+                </div>
+            </div>
+
+            <div class="two-col-grid">
+                <div class="panel">
+                    <div class="panel-header">
+                        <div class="panel-title">&#x1F4DC; OTA BUILD &amp; VERIFICATION JOBS</div>
+                    </div>
+                    <div class="table-wrap">
+                        <table class="ind-table">
+                            <thead>
+                                <tr>
+                                    <th>Job</th>
+                                    <th>Node</th>
+                                    <th>Commit Transition</th>
+                                    <th>Status</th>
+                                    <th>Duration</th>
+                                    <th>Timestamp</th>
+                                    <th>Log</th>
+                                </tr>
+                            </thead>
+                            <tbody id="ota-jobs-tbody"></tbody>
+                        </table>
+                    </div>
+                </div>
+
+                <div class="panel">
+                    <div class="panel-header">
+                        <div class="panel-title">&#x1F5A5; OTA COMPILER &amp; SERVICE RESTART OUTPUT</div>
+                    </div>
+                    <div class="panel-body">
+                        <pre class="log-terminal" id="ota-log-viewer">Select an OTA build job or trigger an OTA update to inspect live git pull + build_mech_dlang.sh output.</pre>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Fleet Audit Trail -->
+            <div class="panel">
+                <div class="panel-header">
+                    <div class="panel-title">&#x1F4CB; FLEET ORCHESTRATOR AUDIT LOG</div>
+                </div>
+                <div class="table-wrap">
+                    <table class="ind-table">
+                        <thead>
+                            <tr>
+                                <th>Timestamp</th>
+                                <th>Category</th>
+                                <th>Target / Node</th>
+                                <th>Actor</th>
+                                <th>Event Summary</th>
+                            </tr>
+                        </thead>
+                        <tbody id="audit-events-tbody"></tbody>
+                    </table>
+                </div>
+            </div>
+        </section>
+    </main>
+
+    <!-- POP-OUT MODAL 1: LAN DISCOVERY & ENROLLMENT -->
+    <div id="scan-modal" class="modal-backdrop" onclick="if(event.target===this)closeScanModal()">
+        <div class="modal-window">
+            <div class="modal-header">
+                <div class="modal-title">&#x1F4E1; LAN SUBNET SCANNER &amp; ZERO-TOUCH NODE ENROLLMENT</div>
+                <button class="btn btn-sm" onclick="closeScanModal()">&#x2715; Close</button>
+            </div>
+            <div class="modal-body">
+                <div class="panel" style="margin-bottom: 0;">
+                    <div class="panel-header">
+                        <div class="panel-title">1. Subnet / CIDR Discovery (:12000)</div>
+                        <div class="toolbar-row" style="gap: 6px;">
+                            <span style="font-family:var(--font-mono);font-size:10.5px;color:var(--text-dim);">Presets:</span>
+                            <button id="btn-preset-host-lan" class="btn btn-sm" onclick="setDetectedLanPreset()">Host LAN</button>
+                            <button class="btn btn-sm" onclick="setSubnetPreset('10.77.0.')">10.77.0. (mech0)</button>
+                        </div>
+                    </div>
+                    <div class="panel-body">
+                        <div class="toolbar-row" style="justify-content: space-between;">
+                            <div class="toolbar-row">
+                                <label style="font-family:var(--font-mono);font-size:11.5px;color:var(--text-muted);">Subnet Prefix / CIDR / IP:</label>
+                                <input id="scan-subnet" class="input" style="width: 170px;" value="" placeholder="Auto-detected LAN or 10.77.0.">
+                                <label style="font-family:var(--font-mono);font-size:11.5px;color:var(--text-muted);display:flex;align-items:center;gap:5px;">
+                                    <input type="checkbox" id="scan-auto-enroll" checked> Auto-Enroll &amp; Approve
+                                </label>
+                                <button class="btn btn-cyan" onclick="triggerLanScan()">&#x1F50D; Scan Subnet (:12000)</button>
+                            </div>
+                            <button class="btn btn-emerald" onclick="enrollAllNodes()">&#x2713; Enroll &amp; Approve All Discovered Nodes</button>
+                        </div>
+                        <div id="scan-status-banner" style="font-family:var(--font-mono);font-size:11.5px;color:var(--cyan);margin-top:8px;"></div>
+                    </div>
+                </div>
+
+                <div class="panel" style="margin-bottom: 0;">
+                    <div class="panel-header">
+                        <div class="panel-title">2. Manual IP Enrollment &amp; WireGuard (mech0) Assignment</div>
+                    </div>
+                    <div class="panel-body">
+                        <div class="toolbar-row">
+                            <input id="add-node-ip" class="input" style="width: 150px;" placeholder="Physical IP (e.g. 192.0.2.240)">
+                            <input id="add-node-wg-ip" class="input" style="width: 140px;" placeholder="mech0 IP (10.77.0.x)">
+                            <select id="add-node-role" class="select">
+                                <option value="edge_node">Edge Gateway (edge_node)</option>
+                                <option value="plc_controller">PLC Controller (plc_controller)</option>
+                                <option value="hmi_deck">HMI Command Deck (hmi_deck)</option>
+                                <option value="server_node">Primary Server (server_node)</option>
+                            </select>
+                            <input id="add-node-notes" class="input" style="flex: 1; min-width: 180px;" placeholder="Hardware / location notes">
+                            <button class="btn btn-emerald" onclick="addNodeManual()">+ Enroll Node</button>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="panel" style="margin-bottom: 0;">
+                    <div class="panel-header">
+                        <div class="panel-title">3. Discovered / Registered Fleet Nodes</div>
+                    </div>
+                    <div class="table-wrap">
+                        <table class="ind-table">
+                            <thead>
+                                <tr>
+                                    <th>Hostname</th>
+                                    <th>Physical IP</th>
+                                    <th>mech0 IP</th>
+                                    <th>Role</th>
+                                    <th>HAL Profile</th>
+                                    <th>Status</th>
+                                    <th>Action</th>
+                                </tr>
+                            </thead>
+                            <tbody id="scan-modal-nodes-tbody"></tbody>
+                        </table>
+                    </div>
+                </div>
+            </div>
+            <div class="modal-footer">
+                <span style="font-family:var(--font-mono);font-size:11px;color:var(--text-muted);">32-Thread Non-Blocking POSIX poll() Scanner</span>
+                <button class="btn" onclick="closeScanModal()">Done</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- POP-OUT MODAL 2: NODE INSPECTOR & I/O COMMISSIONING -->
+    <div id="inspector-modal" class="modal-backdrop" onclick="if(event.target===this)closeInspectorModal()">
+        <div class="modal-window">
+            <div class="modal-header">
+                <div class="modal-title" id="insp-modal-title">&#x1F50D; NODE INSPECTOR // APPLIANCE HARDWARE &amp; I/O</div>
+                <button class="btn btn-sm" onclick="closeInspectorModal()">&#x2715; Close</button>
+            </div>
+            <div class="modal-body" id="insp-modal-body"></div>
+            <div class="modal-footer">
+                <div class="toolbar-row" id="insp-modal-footer-left"></div>
+                <button class="btn" onclick="closeInspectorModal()">Close Inspector</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- POP-OUT MODAL 3: CONTROL-PLANE SECURITY & SETTINGS -->
+    <div id="settings-modal" class="modal-backdrop" onclick="if(event.target===this)closeSettingsModal()">
+        <div class="modal-window" style="max-width: 640px;">
+            <div class="modal-header">
+                <div class="modal-title">&#x1F512; CONTROL-PLANE SECURITY &amp; SETTINGS (:12010)</div>
+                <button class="btn btn-sm" onclick="closeSettingsModal()">&#x2715; Close</button>
+            </div>
+            <div class="modal-body">
+                <div class="panel">
+                    <div class="panel-header">
+                        <div class="panel-title">1. Administrator Authentication (PBKDF2-HMAC-SHA256 &bull; 100k Rounds)</div>
+                        <span class="badge badge-cyan" id="settings-pass-badge">CHECKING...</span>
+                    </div>
+                    <div class="panel-body">
+                        <div style="margin-bottom: 10px;">
+                            <label style="font-family:var(--font-mono);font-size:11.5px;color:var(--text-muted);display:flex;align-items:center;gap:8px;cursor:pointer;">
+                                <input type="checkbox" id="settings-require-login">
+                                Require Administrator Password Login for Web UI (:12010)
+                            </label>
+                        </div>
+                        <div class="toolbar-row" style="gap: 8px;">
+                            <label style="font-family:var(--font-mono);font-size:11.5px;color:var(--text-muted);min-width:140px;">New Admin Password:</label>
+                            <input type="password" id="settings-admin-password" class="input" style="flex:1;" placeholder="Minimum 10 characters (leave blank to keep current)">
+                        </div>
+                    </div>
+                </div>
+
+                <div class="panel">
+                    <div class="panel-header">
+                        <div class="panel-title">2. Fleet Control-Plane Endpoints</div>
+                    </div>
+                    <div class="panel-body">
+                        <div class="toolbar-row" style="margin-bottom: 8px; gap: 8px;">
+                            <label style="font-family:var(--font-mono);font-size:11.5px;color:var(--text-muted);min-width:140px;">Manager URL:</label>
+                            <input id="settings-manager-url" class="input" style="flex:1;" placeholder="http://192.0.2.10:12010">
+                        </div>
+                        <div class="toolbar-row" style="margin-bottom: 8px; gap: 8px;">
+                            <label style="font-family:var(--font-mono);font-size:11.5px;color:var(--text-muted);min-width:140px;">Git Remote URL:</label>
+                            <input id="settings-forgejo-url" class="input" style="flex:1;" placeholder="https://git.example.com/org/Mech-Studio.git">
+                        </div>
+                        <div class="toolbar-row" style="margin-bottom: 8px; gap: 8px;">
+                            <label style="font-family:var(--font-mono);font-size:11.5px;color:var(--text-muted);min-width:140px;">Default LAN Subnet:</label>
+                            <input id="settings-lan-subnet" class="input" style="flex:1;" placeholder="Auto-detected host LAN /24 (e.g. 10.0.0.)">
+                        </div>
+                        <label style="font-family:var(--font-mono);font-size:11.5px;color:var(--text-muted);display:flex;align-items:center;gap:8px;cursor:pointer;">
+                            <input type="checkbox" id="settings-auto-sync" checked>
+                            Automatically broadcast approved WireGuard (mech0) peers on node changes
+                        </label>
+                    </div>
+                </div>
+            </div>
+            <div class="modal-footer">
+                <span class="mono-dim" id="settings-status-msg">SameSite=Strict &bull; CSRF Origin Verified</span>
+                <div class="toolbar-row" style="gap: 6px;">
+                    <button class="btn" onclick="closeSettingsModal()">Cancel</button>
+                    <button class="btn btn-emerald" onclick="saveManagerSettings()">Save Settings</button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- POP-OUT MODAL 4: ADMINISTRATOR LOGIN GATE -->
+    <div id="login-modal" class="modal-backdrop">
+        <div class="modal-window" style="max-width: 440px;">
+            <div class="modal-header">
+                <div class="modal-title">&#x1F510; MECH-MANAGER ADMINISTRATOR LOGIN</div>
+            </div>
+            <div class="modal-body">
+                <p class="mono-dim" style="margin-bottom: 12px;">
+                    Enter the Control-Plane Administrator Password to access <strong>Mech-Manager (:12010)</strong>.
+                </p>
+                <div class="toolbar-row" style="gap: 8px;">
+                    <input type="password" id="login-password-input" class="input" style="flex: 1;"
+                        placeholder="Administrator password..."
+                        onkeydown="if(event.key==='Enter')submitManagerLogin()">
+                    <button class="btn btn-cyan" onclick="submitManagerLogin()">Sign In</button>
+                </div>
+                <div id="login-error-banner" style="font-family:var(--font-mono);font-size:11.5px;color:var(--red);margin-top:10px;"></div>
+            </div>
+        </div>
+    </div>
+
+    <div id="toast-container"></div>
+    <script src="/app.js"></script>
+</body>
+</html>

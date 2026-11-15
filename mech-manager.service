@@ -1,0 +1,21 @@
+[Unit]
+Description=Mech-Manager Industrial Fleet Orchestrator & Trust Broker (:12010)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=mech
+Group=mech
+WorkingDirectory=/opt/Mech-Manager
+ExecStart=/opt/Mech-Manager/mech_manager_server --port 12010
+Restart=always
+RestartSec=2
+LimitNOFILE=65535
+NoNewPrivileges=true
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=mech-manager
+
+[Install]
+WantedBy=multi-user.target
