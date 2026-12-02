@@ -1,0 +1,25 @@
+[Unit]
+Description=Mech-Manager Industrial Fleet Orchestrator & Trust Broker (:12010, v1.2 FHS)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=mech
+Group=mech
+WorkingDirectory=/usr/lib/mech/mech-manager
+EnvironmentFile=-/etc/mech/manager.conf
+ExecStart=/usr/lib/mech/mech-manager/mech_manager_server --config /etc/mech/manager.conf
+Restart=on-failure
+RestartSec=3
+LimitNOFILE=65535
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ReadWritePaths=/var/lib/mech/mech-manager
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=mech-manager
+
+[Install]
+WantedBy=multi-user.target

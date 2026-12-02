@@ -1,0 +1,21 @@
+#!/bin/sh
+set -e
+
+case "$1" in
+  configure)
+    if ! id -u mech >/dev/null 2>&1; then
+      adduser --system --group --home /var/lib/mech/mech-manager --no-create-home mech >/dev/null 2>&1 || true
+    fi
+    STATE_DIR="/var/lib/mech/mech-manager"
+    install -d -m 0750 "$STATE_DIR"
+    if id -u mech >/dev/null 2>&1; then
+      chown mech:mech "$STATE_DIR"
+    fi
+    if [ -d /run/systemd/system ]; then
+      systemctl daemon-reload >/dev/null 2>&1 || true
+      systemctl try-restart mech-manager.service >/dev/null 2>&1 || true
+    fi
+    ;;
+esac
+
+exit 0

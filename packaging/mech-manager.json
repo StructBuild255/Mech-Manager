@@ -1,0 +1,19 @@
+{
+  "package": "mech-manager",
+  "version": "1.2.1",
+  "role": "fleet-orchestrator",
+  "architecture": "amd64",
+  "description": "Mech-Manager Industrial Fleet Orchestrator (:12010), WireGuard Trust Broker, Snapshot Vault & Fleet APT Controller",
+  "systemd_unit": "mech-manager.service",
+  "exec_root": "/usr/lib/mech/mech-manager",
+  "cli_tools": [
+    "/usr/bin/mech-fleet-apt",
+    "/usr/bin/migrate-opt-manager"
+  ],
+  "config_file": "/etc/mech/manager.conf",
+  "state_dir": "/var/lib/mech/mech-manager",
+  "owned_tag_prefixes": [],
+  "read_tag_prefixes": [
+    "*"
+  ]
+}

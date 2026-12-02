@@ -1,0 +1,12 @@
+Package: mech-manager
+Version: @VERSION@
+Section: admin
+Priority: optional
+Architecture: @ARCH@
+Maintainer: StructBuild255 <StructBuild255@users.noreply.github.com>
+Depends: libc6, libphobos2-ldc-shared110, libsqlite3-0, sqlite3, python3 (>= 3.11), openssh-client, curl, adduser
+Homepage: https://github.com/StructBuild255/Mech-Manager
+Description: Mech-Manager Fleet Orchestrator, Trust Broker & APT Controller (v1.2 FHS)
+ Native Dlang industrial fleet orchestrator (:12010), per-node HMAC & WireGuard
+ (mech0) trust broker, SQLite WAL cartridge snapshot vault, /opt migration
+ helper, and built-in Fleet Debian APT enrollment/upgrade controller (mech-fleet-apt).

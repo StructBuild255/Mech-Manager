@@ -1,0 +1,368 @@
+#!/usr/bin/env python3
+"""
+mech-fleet-apt — Fleet Debian APT Enrollment, Candidate Status & Non-Interactive Upgrade Helper.
+Conforms strictly to PACKAGING_LAW_v1.2.md.
+
+Subcommands:
+  enroll   Push /etc/apt/keyrings/mech-forgejo.asc + Forgejo APT source + Debian Trixie gpgv drop-in + apt-get update
+  status   Query remote architecture, installed mech-* versions, and apt-cache policy candidates
+  upgrade  Run non-interactive apt-get update && apt-get install -y --only-upgrade (--force-confdef/--force-confold)
+
+Supports resolving enrolled fleet nodes directly from mech_manager.db (by hostname, UUID, IP, or ALL),
+plus --dry-run (zero network/SSH connections) and --selftest.
+"""
+import argparse
+import base64
+import json
+import os
+import shlex
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import urllib.request
+
+DEFAULT_APT_URL = os.environ.get("FORGEJO_APT_URL", "https://apt.example.invalid/mech/debian")
+DEFAULT_SUITE = os.environ.get("MECH_APT_SUITE", "trixie")
+DEFAULT_PKGS = ["mech-studio", "mech-manager", "mech-com", "mech-historian", "mech-mobile"]
+
+
+def default_db_candidates() -> list[str]:
+    cands = []
+    env_db = os.environ.get("MECH_MANAGER_DB", "").strip()
+    if env_db:
+        cands.append(env_db)
+    cands.extend([
+        "/var/lib/mech/mech-manager/mech_manager.db",
+        "/opt/Mech-Manager/mech_manager.db",
+    ])
+    return cands
+
+
+def resolve_targets(target_spec: str, db_path: str | None, default_user: str) -> list[dict]:
+    raw = target_spec.strip()
+    if not raw:
+        raise ValueError("Empty --target specification")
+
+    explicit_user = default_user
+    lookup = raw
+    if "@" in raw and raw.upper() != "ALL":
+        explicit_user, lookup = raw.split("@", 1)
+
+    db_file = db_path if (db_path and os.path.isfile(db_path)) else None
+    if db_file is None:
+        for c in default_db_candidates():
+            if os.path.isfile(c):
+                db_file = c
+                break
+
+    if db_file and os.path.isfile(db_file):
+        conn = sqlite3.connect(f"file:{db_file}?mode=ro", uri=True, timeout=5.0)
+        try:
+            conn.row_factory = sqlite3.Row
+            cur = conn.cursor()
+            if lookup.upper() == "ALL":
+                cur.execute(
+                    "SELECT node_uuid, hostname, ip_address, wg_ip, fleet_role, approval_status "
+                    "FROM fleet_nodes WHERE upper(approval_status)='APPROVED' ORDER BY hostname;"
+                )
+                rows = cur.fetchall()
+                if rows:
+                    out = []
+                    for r in rows:
+                        host_ip = (r["ip_address"] or r["wg_ip"] or "").strip()
+                        if host_ip:
+                            out.append({
+                                "node_uuid": r["node_uuid"],
+                                "hostname": r["hostname"],
+                                "ip": host_ip,
+                                "fleet_role": r["fleet_role"] or "edge_node",
+                                "ssh_user": explicit_user,
+                                "source": db_file,
+                            })
+                    if out:
+                        return out
+            else:
+                cur.execute(
+                    "SELECT node_uuid, hostname, ip_address, wg_ip, fleet_role "
+                    "FROM fleet_nodes WHERE lower(hostname)=lower(?1) OR lower(node_uuid)=lower(?1) "
+                    "OR ip_address=?1 OR wg_ip=?1 LIMIT 1;",
+                    (lookup,),
+                )
+                row = cur.fetchone()
+                if row:
+                    host_ip = (row["ip_address"] or row["wg_ip"] or lookup).strip()
+                    return [{
+                        "node_uuid": row["node_uuid"],
+                        "hostname": row["hostname"],
+                        "ip": host_ip,
+                        "fleet_role": row["fleet_role"] or "edge_node",
+                        "ssh_user": explicit_user,
+                        "source": db_file,
+                    }]
+        except sqlite3.Error:
+            pass
+        finally:
+            conn.close()
+
+    if lookup.upper() == "ALL":
+        raise RuntimeError("No APPROVED fleet nodes found in mech_manager.db for --target ALL")
+
+    return [{
+        "node_uuid": "",
+        "hostname": lookup,
+        "ip": lookup,
+        "fleet_role": "direct_host",
+        "ssh_user": explicit_user,
+        "source": "direct",
+    }]
+
+
+def load_local_keyring_ascii(apt_url: str, dry_run: bool) -> str:
+    local_key = "/etc/apt/keyrings/mech-forgejo.asc"
+    if os.path.isfile(local_key):
+        with open(local_key, "r", encoding="utf-8") as f:
+            return f.read()
+    if dry_run:
+        return "-----BEGIN PGP PUBLIC KEY BLOCK-----\n# [DRY-RUN KEYRING PLACEHOLDER]\n-----END PGP PUBLIC KEY BLOCK-----\n"
+    with urllib.request.urlopen(f"{apt_url.rstrip('/')}/repository.key", timeout=10) as resp:
+        return resp.read().decode("utf-8")
+
+
+def build_remote_script(action: str, apt_url: str, suite: str, pkgs: list[str], key_ascii: str, install_missing: bool) -> str:
+    q_url = shlex.quote(apt_url.rstrip("/"))
+    q_suite = shlex.quote(suite)
+    pkg_args = " ".join(shlex.quote(p) for p in pkgs)
+
+    if action == "enroll":
+        key_b64 = base64.b64encode(key_ascii.encode("utf-8")).decode("ascii")
+        return f"""set -euo pipefail
+SUDO=""
+if [ "$(id -u)" -ne 0 ]; then SUDO="sudo"; fi
+ARCH="$(dpkg --print-architecture)"
+CODENAME={q_suite}
+if [ "$CODENAME" = "auto" ] && [ -f /etc/os-release ]; then
+  CODENAME="$(. /etc/os-release && echo "${{VERSION_CODENAME:-trixie}}")"
+fi
+$SUDO install -d -m 0755 /etc/apt/keyrings
+printf '%s' '{key_b64}' | base64 -d | $SUDO tee /etc/apt/keyrings/mech-forgejo.asc >/dev/null
+$SUDO chmod 0644 /etc/apt/keyrings/mech-forgejo.asc
+printf 'deb [arch=%s signed-by=/etc/apt/keyrings/mech-forgejo.asc] %s %s main\\n' "$ARCH" {q_url} "$CODENAME" | $SUDO tee /etc/apt/sources.list.d/mech-forgejo.list >/dev/null
+$SUDO chmod 0644 /etc/apt/sources.list.d/mech-forgejo.list
+printf 'Dir::Bin::sqv "";\\nAPT::Key::gpgvcommand "/usr/bin/gpgv";\\n' | $SUDO tee /etc/apt/apt.conf.d/99-mech-forgejo-gpgv >/dev/null
+$SUDO chmod 0644 /etc/apt/apt.conf.d/99-mech-forgejo-gpgv
+$SUDO apt-get update -qq
+apt-cache policy {pkg_args}
+"""
+
+    if action == "status":
+        return f"""set -euo pipefail
+echo "arch=$(dpkg --print-architecture)"
+dpkg-query -W -f='installed:${{Package}}=${{Version}}\\n' {pkg_args} 2>/dev/null || true
+apt-cache policy {pkg_args}
+"""
+
+    if action == "upgrade":
+        upg_flag = "" if install_missing else "--only-upgrade"
+        return f"""set -euo pipefail
+SUDO=""
+if [ "$(id -u)" -ne 0 ]; then SUDO="sudo"; fi
+$SUDO apt-get update -qq
+if [ -n "{upg_flag}" ]; then
+  TARGET_PKGS="$(dpkg-query -W -f='${{Package}} ' {pkg_args} 2>/dev/null || true)"
+  if [ -z "${{TARGET_PKGS// /}}" ]; then
+    echo "[SKIP] None of ({pkg_args}) are currently installed on $(hostname); pass --install-missing for initial install."
+    exit 0
+  fi
+  $SUDO env DEBIAN_FRONTEND=noninteractive apt-get install -y {upg_flag} \\
+    -o Dpkg::Options::="--force-confdef" \\
+    -o Dpkg::Options::="--force-confold" \\
+    $TARGET_PKGS
+else
+  $SUDO env DEBIAN_FRONTEND=noninteractive apt-get install -y \\
+    -o Dpkg::Options::="--force-confdef" \\
+    -o Dpkg::Options::="--force-confold" \\
+    {pkg_args}
+fi
+dpkg-query -W -f='upgraded:${{Package}}=${{Version}}\\n' {pkg_args} 2>/dev/null || true
+"""
+
+    raise ValueError(f"Unknown action: {action}")
+
+
+def execute_fleet_apt(
+    action: str,
+    target_spec: str,
+    db_path: str | None,
+    apt_url: str,
+    suite: str,
+    packages_csv: str,
+    ssh_user: str,
+    ssh_port: int,
+    install_missing: bool,
+    dry_run: bool,
+) -> dict:
+    pkgs = [p.strip() for p in packages_csv.split(",") if p.strip()] if packages_csv.strip() else list(DEFAULT_PKGS)
+    targets = resolve_targets(target_spec, db_path, ssh_user)
+    key_ascii = load_local_keyring_ascii(apt_url, dry_run=dry_run) if action == "enroll" else ""
+
+    results = []
+    all_ok = True
+
+    for t in targets:
+        script = build_remote_script(action, apt_url, suite, pkgs, key_ascii, install_missing=install_missing)
+        ssh_dest = f"{t['ssh_user']}@{t['ip']}" if t["ssh_user"] else t["ip"]
+        ssh_cmd = [
+            "ssh",
+            "-o", "BatchMode=yes",
+            "-o", "ConnectTimeout=8",
+            "-p", str(ssh_port),
+            ssh_dest,
+            "bash -s",
+        ]
+        if dry_run:
+            results.append({
+                "ok": True,
+                "dry_run": True,
+                "hostname": t["hostname"],
+                "node_uuid": t["node_uuid"],
+                "ip": t["ip"],
+                "ssh_command": " ".join(shlex.quote(x) for x in ssh_cmd),
+                "remote_script": script,
+            })
+            continue
+
+        proc = subprocess.run(
+            ssh_cmd,
+            input=script,
+            text=True,
+            capture_output=True,
+            timeout=180,
+        )
+        ok = proc.returncode == 0
+        if not ok:
+            all_ok = False
+        results.append({
+            "ok": ok,
+            "dry_run": False,
+            "hostname": t["hostname"],
+            "node_uuid": t["node_uuid"],
+            "ip": t["ip"],
+            "exit_code": proc.returncode,
+            "stdout": proc.stdout.strip(),
+            "stderr": proc.stderr.strip(),
+        })
+
+    return {
+        "ok": all_ok,
+        "action": action,
+        "suite": suite,
+        "apt_url": apt_url,
+        "packages": pkgs,
+        "dry_run": dry_run,
+        "results": results,
+    }
+
+
+def run_selftest() -> int:
+    with tempfile.TemporaryDirectory(prefix="mech-fleet-apt-test-") as tmp:
+        db_file = os.path.join(tmp, "mech_manager.db")
+        conn = sqlite3.connect(db_file)
+        conn.execute(
+            "CREATE TABLE fleet_nodes ("
+            "node_uuid TEXT PRIMARY KEY, hostname TEXT, ip_address TEXT, wg_ip TEXT, "
+            "fleet_role TEXT, approval_status TEXT);"
+        )
+        conn.execute(
+            "INSERT INTO fleet_nodes VALUES "
+            "('uuid-aparoid', 'aparoid-core', '10.78.0.1', '10.77.0.50', 'field_hub', 'APPROVED');"
+        )
+        conn.commit()
+        conn.close()
+
+        for act in ("enroll", "status", "upgrade"):
+            res = execute_fleet_apt(
+                action=act,
+                target_spec="aparoid-core",
+                db_path=db_file,
+                apt_url=DEFAULT_APT_URL,
+                suite="trixie",
+                packages_csv="mech-studio,mech-com",
+                ssh_user="mech",
+                ssh_port=22,
+                install_missing=False,
+                dry_run=True,
+            )
+            assert res["ok"] is True and len(res["results"]) == 1, f"{act} failed"
+            r0 = res["results"][0]
+            assert r0["ip"] == "10.78.0.1" and r0["hostname"] == "aparoid-core"
+            if act == "enroll":
+                assert "/etc/apt/keyrings/mech-forgejo.asc" in r0["remote_script"]
+                assert "/etc/apt/apt.conf.d/99-mech-forgejo-gpgv" in r0["remote_script"]
+            elif act == "upgrade":
+                assert "--only-upgrade" in r0["remote_script"]
+                assert "--force-confold" in r0["remote_script"]
+
+    print("[PASS] mech-fleet-apt --selftest | DB target lookup=OK | enroll/status/upgrade dry-run=OK")
+    return 0
+
+
+def main() -> int:
+    if "--selftest" in sys.argv:
+        return run_selftest()
+
+    ap = argparse.ArgumentParser(description="Mech-Manager Fleet Debian APT Direction & Upgrade CLI")
+    ap.add_argument("action", choices=["enroll", "status", "upgrade"], help="APT operation to execute")
+    ap.add_argument("--target", required=True, help="Node hostname, UUID, user@ip, IP, or ALL")
+    ap.add_argument("--db", default="", help="Path to mech_manager.db")
+    ap.add_argument("--apt-url", default=DEFAULT_APT_URL, help="Forgejo Debian APT base URL")
+    ap.add_argument("--suite", default=DEFAULT_SUITE, help="Debian suite (trixie, bookworm, or auto)")
+    ap.add_argument("--packages", default="", help="Comma-separated package list")
+    ap.add_argument("--ssh-user", default="mech", help="SSH username when not specified in --target")
+    ap.add_argument("--ssh-port", type=int, default=22, help="SSH port (default: 22)")
+    ap.add_argument("--install-missing", action="store_true", help="Allow initial install during upgrade")
+    ap.add_argument("--dry-run", action="store_true", help="Generate SSH/APT plan without network calls")
+    ap.add_argument("--json", action="store_true", help="Emit structured JSON output")
+    args = ap.parse_args()
+
+    try:
+        res = execute_fleet_apt(
+            action=args.action,
+            target_spec=args.target,
+            db_path=args.db or None,
+            apt_url=args.apt_url,
+            suite=args.suite,
+            packages_csv=args.packages,
+            ssh_user=args.ssh_user,
+            ssh_port=args.ssh_port,
+            install_missing=args.install_missing,
+            dry_run=args.dry_run,
+        )
+    except Exception as exc:
+        err = {"ok": False, "error": str(exc)}
+        if args.json:
+            print(json.dumps(err))
+        else:
+            print(f"[FAIL] {exc}", file=sys.stderr)
+        return 1
+
+    if args.json:
+        print(json.dumps(res, indent=2))
+    else:
+        for r in res["results"]:
+            if r.get("dry_run"):
+                print(f"=== [DRY-RUN {args.action.upper()}] {r['hostname']} ({r['ip']}) ===")
+                print(f"SSH: {r['ssh_command']}")
+                print(r["remote_script"].rstrip())
+            else:
+                tag = "OK" if r["ok"] else "FAIL"
+                print(f"[{tag}] {r['hostname']} ({r['ip']})")
+                if r.get("stdout"):
+                    print(r["stdout"])
+                if r.get("stderr"):
+                    print(r["stderr"], file=sys.stderr)
+    return 0 if res["ok"] else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

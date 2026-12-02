@@ -1,0 +1,176 @@
+#!/usr/bin/env python3
+"""
+Idempotent Legacy /opt/Mech-Manager -> /var/lib/mech/mech-manager Cutover Helper.
+Safely checkpoints (PRAGMA wal_checkpoint(TRUNCATE)) and online-backups
+/opt/Mech-Manager/mech_manager.db into /var/lib/mech/mech-manager/mech_manager.db,
+archives the legacy file to mech_manager.db.pre-v1.2.bak, and leaves a backward-
+compatible symlink /opt/Mech-Manager/mech_manager.db -> /var/lib/mech/mech-manager/mech_manager.db
+so /opt/Mech-Driver continues resolving cleanly until Mech-Driver is migrated.
+"""
+import argparse
+import os
+import pwd
+import sqlite3
+import stat
+import sys
+import tempfile
+
+
+def checkpoint_and_backup_sqlite(src_db: str, dst_db: str) -> None:
+    os.makedirs(os.path.dirname(dst_db), exist_ok=True)
+    tmp_dst = dst_db + ".mig_tmp"
+    for p in (tmp_dst, tmp_dst + "-wal", tmp_dst + "-shm"):
+        if os.path.exists(p):
+            os.unlink(p)
+
+    src_conn = None
+    try:
+        src_conn = sqlite3.connect(src_db, timeout=10.0)
+        try:
+            src_conn.execute("PRAGMA wal_checkpoint(TRUNCATE);")
+        except sqlite3.OperationalError:
+            pass
+    except sqlite3.OperationalError:
+        src_conn = sqlite3.connect(f"file:{src_db}?mode=ro", uri=True, timeout=10.0)
+
+    try:
+        fd = os.open(tmp_dst, os.O_CREAT | os.O_WRONLY | os.O_TRUNC, 0o600)
+        os.close(fd)
+        dst_conn = sqlite3.connect(tmp_dst, timeout=10.0)
+        try:
+            src_conn.backup(dst_conn)
+            dst_conn.execute("PRAGMA journal_mode=WAL;")
+            dst_conn.commit()
+        finally:
+            dst_conn.close()
+    finally:
+        if src_conn is not None:
+            src_conn.close()
+
+    os.chmod(tmp_dst, 0o600)
+    os.replace(tmp_dst, dst_db)
+    os.chmod(dst_db, 0o600)
+
+
+def maybe_chown_mech(path: str, src_stat: os.stat_result | None = None) -> None:
+    if os.geteuid() != 0:
+        return
+    try:
+        pw = pwd.getpwnam("mech")
+        os.chown(path, pw.pw_uid, pw.pw_gid, follow_symlinks=False)
+        return
+    except KeyError:
+        pass
+    if src_stat is not None:
+        try:
+            os.chown(path, src_stat.st_uid, src_stat.st_gid, follow_symlinks=False)
+        except OSError:
+            pass
+
+
+def migrate_manager(src_db: str, dst_db: str, force: bool = False, dry_run: bool = False) -> int:
+    dst_abs = os.path.abspath(dst_db)
+    if os.path.islink(src_db):
+        target = os.path.abspath(os.path.join(os.path.dirname(src_db), os.readlink(src_db)))
+        if target == dst_abs and os.path.isfile(dst_abs):
+            print(f"[OK] Already migrated: {src_db} -> {dst_abs}")
+            return 0
+
+    if not os.path.isfile(src_db):
+        print(f"[SKIP] Source database not found at {src_db}", file=sys.stderr)
+        return 1
+
+    src_st = os.stat(src_db)
+    need_copy = True
+    if os.path.isfile(dst_abs) and not force:
+        dst_st = os.stat(dst_abs)
+        if dst_st.st_mtime >= src_st.st_mtime and dst_st.st_size > 0:
+            print(f"[SAFE-KEEP] Target {dst_abs} is already up-to-date/newer; preserving target and updating symlink.")
+            need_copy = False
+
+    if dry_run:
+        print(f"[DRY-RUN] Would backup {src_db} -> {dst_abs} (copy={need_copy}) and symlink {src_db} -> {dst_abs}")
+        return 0
+
+    os.makedirs(os.path.dirname(dst_abs), mode=0o750, exist_ok=True)
+    maybe_chown_mech(os.path.dirname(dst_abs), src_st)
+
+    if need_copy:
+        checkpoint_and_backup_sqlite(src_db, dst_abs)
+        maybe_chown_mech(dst_abs, src_st)
+
+    bak_db = src_db + ".pre-v1.2.bak"
+    if not os.path.islink(src_db):
+        if not os.path.exists(bak_db):
+            os.replace(src_db, bak_db)
+            os.chmod(bak_db, 0o600)
+        else:
+            os.unlink(src_db)
+        for sfx in ("-wal", "-shm"):
+            if os.path.exists(src_db + sfx):
+                try:
+                    os.unlink(src_db + sfx)
+                except OSError:
+                    pass
+
+    tmp_link = src_db + ".lnk_tmp"
+    if os.path.lexists(tmp_link):
+        os.unlink(tmp_link)
+    os.symlink(dst_abs, tmp_link)
+    os.replace(tmp_link, src_db)
+
+    print(f"[OK] Migrated {bak_db} -> {dst_abs} and linked {src_db} -> {dst_abs}")
+    return 0
+
+
+def run_selftest() -> int:
+    with tempfile.TemporaryDirectory(prefix="migrate-opt-mgr-") as tmp:
+        opt_dir = os.path.join(tmp, "opt_mgr")
+        var_dir = os.path.join(tmp, "var_mgr")
+        os.makedirs(opt_dir)
+
+        src_db = os.path.join(opt_dir, "mech_manager.db")
+        dst_db = os.path.join(var_dir, "mech_manager.db")
+
+        conn = sqlite3.connect(src_db)
+        conn.execute("PRAGMA journal_mode=WAL;")
+        conn.execute("CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);")
+        conn.execute("INSERT INTO settings (key, value) VALUES ('manager_token', 'tok_selftest_1234567890abcdef');")
+        conn.commit()
+        conn.close()
+
+        rc1 = migrate_manager(src_db, dst_db, force=False)
+        assert rc1 == 0
+        assert os.path.islink(src_db), "Expected backward-compatible symlink at opt_mgr/mech_manager.db"
+        assert os.path.realpath(src_db) == os.path.realpath(dst_db), "Symlink target mismatch"
+        assert stat.S_IMODE(os.stat(dst_db).st_mode) == 0o600, "Target DB mode != 0600"
+
+        # Verify Mech-Driver style read via symlink works cleanly!
+        drv_conn = sqlite3.connect(src_db)
+        tok = drv_conn.execute("SELECT value FROM settings WHERE key='manager_token';").fetchone()[0]
+        drv_conn.close()
+        assert tok == "tok_selftest_1234567890abcdef", "Symlink read failed"
+
+        # Re-running migrate_manager is idempotent
+        rc2 = migrate_manager(src_db, dst_db, force=False)
+        assert rc2 == 0
+
+    print("[PASS] migrate-opt-manager --selftest | WAL checkpoint+backup=OK | 0600=OK | Mech-Driver symlink=OK")
+    return 0
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description="Migrate /opt/Mech-Manager/mech_manager.db to /var/lib/mech/mech-manager/")
+    ap.add_argument("--source-db", default="/opt/Mech-Manager/mech_manager.db")
+    ap.add_argument("--target-db", default="/var/lib/mech/mech-manager/mech_manager.db")
+    ap.add_argument("--force", action="store_true")
+    ap.add_argument("--dry-run", action="store_true")
+    ap.add_argument("--selftest", action="store_true")
+    args = ap.parse_args()
+    if args.selftest:
+        return run_selftest()
+    return migrate_manager(args.source_db, args.target_db, force=args.force, dry_run=args.dry_run)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
